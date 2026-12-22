@@ -1,27 +1,63 @@
 // Android Scanner Pro — Ponte Local ADB (http://127.0.0.1:8765)
 const BRIDGE_URL = "http://127.0.0.1:8765";
 
-// Allowlists de proteção (Antivírus legítimos & Apps 2FA)
+// Allowlist completa de Antivírus legítimos
 const KNOWN_ANTIVIRUS = {
+  "com.avast.android.mobilesecurity": "Avast Mobile Security",
+  "com.antivirus": "AVG AntiVirus",
   "com.kms.free": "Kaspersky",
-  "com.bitdefender.security": "Bitdefender",
-  "com.avast.android.mobilesecurity": "Avast",
-  "com.antivirus": "AVG",
-  "com.eset.ems2.gp": "ESET",
+  "com.bitdefender.security": "Bitdefender Mobile Security",
+  "com.bitdefender.antivirus": "Bitdefender Antivirus Free",
+  "com.eset.ems2.gp": "ESET Mobile Security",
   "com.symantec.mobilesecurity": "Norton 360",
   "org.malwarebytes.antimalware": "Malwarebytes",
   "com.microsoft.scmx": "Microsoft Defender",
-  "com.wsandroid.suite": "McAfee",
+  "com.wsandroid.suite": "McAfee Security",
+  "com.avira.android": "Avira Security",
+  "com.lookout": "Lookout Security",
+  "com.trendmicro.tmmspersonal": "Trend Micro Mobile Security",
+  "com.sophos.smsec": "Sophos Intercept X",
+  "com.fsecure.ms.safe": "F-Secure Total",
+  "com.drweb": "Dr.Web Light",
+  "com.drweb.pro": "Dr.Web Security Space",
+  "com.psafe.msuite": "dfndr security (PSafe)",
+  "com.qihoo.security": "360 Security",
+  "com.ahnlab.v3mobilesecurity.soda": "AhnLab V3 Mobile Security",
+  "com.totalav.android": "TotalAV",
+  "com.bullguard.mobile.security": "BullGuard Mobile Security",
+  "com.panda.mobile": "Panda Dome",
+  "com.webroot.security": "Webroot Mobile Security",
+  "com.zoner.android.antivirus": "Zoner Mobile Security",
+  "com.quickheal.platform": "Quick Heal Total Security",
+  "com.comodo.cisme.antivirus": "Comodo Mobile Security",
+  "com.trustlook.antivirus": "Trustlook",
 };
 
-const KNOWN_2FA = {
-  "com.google.android.apps.authenticator2": "Google Authenticator",
-  "com.azure.authenticator": "Microsoft Authenticator",
-  "com.authy.authy": "Authy",
-  "com.beemdevelopment.aegis": "Aegis",
-  "com.twofasapp": "2FAS Auth",
-  "com.x8bit.bitwarden": "Bitwarden",
-};
+// Sem bloqueio/proteção em apps 2FA ou gerenciadores de senha
+const KNOWN_2FA = {};
+
+// Prefixos de sistema / oficiais (reduz falsos positivos)
+const SYSTEM_PREFIXES = [
+  "com.google.",
+  "com.samsung.",
+  "com.sec.",
+  "com.android.",
+  "br.gov.",
+];
+
+// Whitelist salva pelo usuário no navegador (localStorage)
+const TRUSTED_STORAGE_KEY = "asp_trusted_pkgs";
+function loadTrustedPkgs() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(TRUSTED_STORAGE_KEY) || "[]");
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveTrustedPkgs(set) {
+  localStorage.setItem(TRUSTED_STORAGE_KEY, JSON.stringify([...set]));
+}
 
 // Estado global
 const state = {
@@ -33,6 +69,7 @@ const state = {
   services: [],
   battery: [],
   admins: [],
+  trustedPkgs: loadTrustedPkgs(),
   selectedPkgs: new Set(),
   currentFilter: "all",
   searchTerm: "",
@@ -185,7 +222,7 @@ $("btnScan").addEventListener("click", async () => {
 });
 
 async function runFullScan() {
-  log("=== Iniciando Varredura Completa ===");
+  log("=== Iniciando Varredura Completa (Heurística Refinada) ===");
   state.selectedPkgs.clear();
 
   // 1. DNS, Proxy e Bateria geral
@@ -201,19 +238,33 @@ async function runFullScan() {
   $("qsBattery").textContent = lvlMatch ? `${lvlMatch[1]}%` : "—";
   $("qsTemp").textContent = tempMatch ? `${(parseInt(tempMatch[1], 10) / 10).toFixed(1)} °C` : "—";
 
-  // 2. Device Admins
+  // 2. Device Admins e Serviços de Acessibilidade REALMENTE ativos
   const adminRaw = await shell("dumpsys device_policy").catch(() => "");
   const adminMatches = [...adminRaw.matchAll(/ComponentInfo\{([^/]+)\//g)].map((m) => m[1]);
   state.admins = [...new Set(adminMatches)];
   $("qsAdmins").textContent = state.admins.length ? `${state.admins.length} (${state.admins.join(", ")})` : "Nenhum";
 
-  // 3. Pacotes de terceiros
-  log("Listando aplicativos de terceiros (pm list packages -3)...");
-  const pkgOut = await shell("pm list packages -3");
-  const pkgs = pkgOut
-    .split("\n")
-    .map((l) => l.replace("package:", "").trim())
-    .filter(Boolean);
+  const accessRaw = await shell("settings get secure enabled_accessibility_services").catch(() => "");
+  const activeAccessSet = new Set();
+  if (accessRaw && accessRaw !== "null") {
+    accessRaw.split(":").forEach((entry) => {
+      const pkg = entry.trim().split("/")[0];
+      if (pkg) activeAccessSet.add(pkg);
+    });
+  }
+
+  // 3. Pacotes de terceiros COM origem da instalação (installerPackageName)
+  log("Listando apps de terceiros e origem da instalação...");
+  const pkgOut = await shell("pm list packages -3 -i");
+  const pkgEntries = [];
+  pkgOut.split("\n").forEach((line) => {
+    const l = line.trim();
+    if (!l.startsWith("package:")) return;
+    const m = l.match(/^package:([^\s]+)(?:\s+installer=([^\s]+))?/);
+    if (m) {
+      pkgEntries.push({ pkg: m[1], installer: m[2] || "null" });
+    }
+  });
 
   // Checar quais pacotes possuem LAUNCHER
   log("Verificando apps ocultos (sem ícone LAUNCHER)...");
@@ -224,64 +275,75 @@ async function runFullScan() {
     if (m) hasLauncherSet.add(m[1]);
   });
 
-  // Analisar cada pacote
-  log(`Analisando permissões de ${pkgs.length} aplicativos...`);
+  // Analisar cada pacote usando permissões ATIVAS
+  log(`Analisando ${pkgEntries.length} aplicativos...`);
   const analyzed = [];
-  for (const pkg of pkgs) {
+  for (const { pkg, installer } of pkgEntries) {
     const avName = KNOWN_ANTIVIRUS[pkg] || null;
     const tfaName = KNOWN_2FA[pkg] || null;
     const isProtected = Boolean(avName || tfaName);
+    const isTrusted = state.trustedPkgs.has(pkg);
+    const isSystemLike = SYSTEM_PREFIXES.some((prefix) => pkg.startsWith(prefix));
+    const isPlayStore = installer === "com.android.vending";
+    const isSideload = !isPlayStore && installer !== "com.sec.android.app.samsungapps";
     const hasLauncher = hasLauncherSet.has(pkg);
 
-    const dump = await shell(`dumpsys package ${pkg} | grep -E "SYSTEM_ALERT_WINDOW|BIND_DEVICE_ADMIN|READ_SMS|SEND_SMS|BIND_ACCESSIBILITY_SERVICE|RECEIVE_BOOT_COMPLETED"`).catch(() => "");
+    // Checa permissão ativa via appops e granted=true no dumpsys
+    const appopsOverlay = await shell(`appops get ${pkg} SYSTEM_ALERT_WINDOW`).catch(() => "");
+    const hasActiveOverlay = appopsOverlay.includes("allow");
+    const hasActiveAccess = activeAccessSet.has(pkg);
+    const isAdmin = state.admins.includes(pkg);
+
+    const smsRaw = await shell(`dumpsys package ${pkg} | grep -E "(READ_SMS|SEND_SMS): granted=true"`).catch(() => "");
+    const hasActiveSms = smsRaw.includes("granted=true");
 
     const reasons = [];
     let score = 0;
 
-    const hasOverlay = dump.includes("SYSTEM_ALERT_WINDOW");
-    const isAdmin = state.admins.includes(pkg) || dump.includes("BIND_DEVICE_ADMIN");
-    const hasSms = dump.includes("READ_SMS") || dump.includes("SEND_SMS");
-    const hasAccess = dump.includes("BIND_ACCESSIBILITY_SERVICE");
-    const hasBoot = dump.includes("RECEIVE_BOOT_COMPLETED");
-
     if (isProtected) {
       if (avName) reasons.push(`Antivírus legítimo detectado (${avName})`);
-      if (tfaName) reasons.push(`App 2FA protegido contra remoção (${tfaName})`);
+      if (tfaName) reasons.push(`App 2FA protegido (${tfaName})`);
+    } else if (isTrusted) {
+      reasons.push("Marcado como confiável por você (Whitelist)");
+    } else if (isSystemLike) {
+      reasons.push("Pacote oficial de sistema/fabricante");
     } else {
       if (!hasLauncher) {
         score += 3;
         reasons.push("Sem ícone no menu (LAUNCHER oculto)");
       }
-      if (hasOverlay) {
+      if (isSideload) {
+        score += 2;
+        reasons.push(`Instalado fora da Play Store (origem: ${installer})`);
+      } else {
+        reasons.push(`Origem: ${isPlayStore ? "Google Play Store" : "Galaxy Store"}`);
+      }
+      if (hasActiveOverlay) {
         score += 3;
-        reasons.push("Sobreposição de tela (SYSTEM_ALERT_WINDOW)");
+        reasons.push("Sobreposição de tela ATIVA (SYSTEM_ALERT_WINDOW)");
       }
       if (isAdmin) {
         score += 4;
-        reasons.push("Administrador do Dispositivo (BIND_DEVICE_ADMIN)");
+        reasons.push("Administrador do Dispositivo ATIVO");
       }
-      if (hasAccess) {
+      if (hasActiveAccess) {
+        score += 3;
+        reasons.push("Serviço de Acessibilidade ATIVO");
+      }
+      if (hasActiveSms) {
         score += 2;
-        reasons.push("Serviço de Acessibilidade");
-      }
-      if (hasSms) {
-        score += 2;
-        reasons.push("Permissão de leitura/envio de SMS");
-      }
-      if (hasBoot) {
-        score += 1;
-        reasons.push("Executa na inicialização (BOOT)");
+        reasons.push("Permissão de SMS concedida (granted=true)");
       }
     }
 
     let risk = "safe";
-    if (!isProtected) {
-      if (score >= 5) risk = "high";
-      else if (score >= 2) risk = "mid";
+    if (!isProtected && !isTrusted && !isSystemLike) {
+      if (score >= 6) risk = "high";
+      else if (score >= 3) risk = "mid";
     }
-    if (reasons.length === 0) reasons.push("Nenhuma permissão crítica detectada");
+    if (reasons.length === 0) reasons.push("Nenhuma permissão crítica ativa");
 
-    analyzed.push({ pkg, risk, score, hasLauncher, isProtected, avName, tfaName, reasons });
+    analyzed.push({ pkg, risk, score, hasLauncher, isProtected, isTrusted, isSystemLike, avName, tfaName, installer, reasons });
   }
 
   const order = { high: 0, mid: 1, safe: 2 };
@@ -305,12 +367,13 @@ async function runFullScan() {
   state.files = files;
 
   // 5. Serviços ativos
+  const pkgsOnly = pkgEntries.map((e) => e.pkg);
   log("Coletando serviços ativos em segundo plano...");
   const svcRaw = await shell("dumpsys activity services | grep 'ServiceRecord' | head -n 60").catch(() => "");
   const svcSet = new Set();
   svcRaw.split("\n").forEach((line) => {
     const m = line.match(/u0\s+([a-zA-Z0-9._]+)\//);
-    if (m && pkgs.includes(m[1])) svcSet.add(m[1]);
+    if (m && pkgsOnly.includes(m[1])) svcSet.add(m[1]);
   });
   state.services = [...svcSet].map((pkg) => ({
     pkg,
@@ -342,7 +405,7 @@ async function runFullScan() {
 function updateMetrics() {
   const high = state.apps.filter((a) => a.risk === "high").length;
   const mid = state.apps.filter((a) => a.risk === "mid").length;
-  const hidden = state.apps.filter((a) => !a.hasLauncher && !a.isProtected).length;
+  const hidden = state.apps.filter((a) => !a.hasLauncher && !a.isProtected && !a.isSystemLike && !a.isTrusted).length;
 
   const foundAV = state.apps.filter((a) => a.avName).map((a) => a.avName);
   const found2FA = state.apps.filter((a) => a.tfaName).map((a) => a.tfaName);
@@ -355,8 +418,8 @@ function updateMetrics() {
   $("metricAV").textContent = foundAV.length ? foundAV.join(", ") : "Não encontrado";
   $("metricAVSub").textContent = foundAV.length ? "proteção ativa" : "nenhum AV conhecido";
 
-  $("metric2FA").textContent = found2FA.length ? found2FA.join(", ") : "Não encontrado";
-  $("metric2FASub").textContent = found2FA.length ? "botão remover travado" : "nenhum app 2FA listado";
+  $("metric2FA").textContent = found2FA.length ? found2FA.join(", ") : "Desativado";
+  $("metric2FASub").textContent = "sem bloqueio em 2FA/senhas";
 
   $("countApps").textContent = state.apps.length;
   $("countFiles").textContent = state.files.length;
@@ -380,8 +443,8 @@ function renderApps() {
     if (state.searchTerm && !a.pkg.toLowerCase().includes(state.searchTerm)) return false;
     if (state.currentFilter === "high") return a.risk === "high";
     if (state.currentFilter === "mid") return a.risk === "mid";
-    if (state.currentFilter === "hidden") return !a.hasLauncher && !a.isProtected;
-    if (state.currentFilter === "protected") return a.isProtected;
+    if (state.currentFilter === "hidden") return !a.hasLauncher && !a.isProtected && !a.isSystemLike && !a.isTrusted;
+    if (state.currentFilter === "protected") return a.isProtected || a.isTrusted;
     return true;
   });
 
@@ -395,13 +458,16 @@ function renderApps() {
       const checked = state.selectedPkgs.has(a.pkg) ? "checked" : "";
       const riskBadge = a.isProtected
         ? `<span class="badge badge-protected">🔒 PROTEGIDO</span>`
-        : a.risk === "high"
-          ? `<span class="badge badge-high">ALTO RISCO</span>`
-          : a.risk === "mid"
-            ? `<span class="badge badge-mid">MÉDIO RISCO</span>`
-            : `<span class="badge badge-safe">SEGURO</span>`;
+        : a.isTrusted
+          ? `<span class="badge badge-safe">✔ CONFIÁVEL</span>`
+          : a.risk === "high"
+            ? `<span class="badge badge-high">ALTO RISCO</span>`
+            : a.risk === "mid"
+              ? `<span class="badge badge-mid">MÉDIO RISCO</span>`
+              : `<span class="badge badge-safe">SEGURO</span>`;
 
       const reasonsHtml = a.reasons.map((r) => `<li>• ${r}</li>`).join("");
+      const trustLabel = a.isTrusted ? "Remover Confiança" : "Confiável";
 
       return `
         <tr>
@@ -413,6 +479,7 @@ function renderApps() {
           <td><ul class="reasons-list">${reasonsHtml}</ul></td>
           <td class="col-actions">
             <div class="row-actions">
+              ${!a.isProtected && !a.isSystemLike ? `<button class="btn btn-mini" data-action="trust" data-pkg="${a.pkg}">${trustLabel}</button>` : ""}
               <button class="btn btn-danger-outline btn-mini" data-action="uninstall" data-pkg="${a.pkg}" ${a.isProtected ? "disabled title='App protegido'" : ""}>Desinstalar</button>
               <button class="btn btn-mini" data-action="stop" data-pkg="${a.pkg}">Forçar Parada</button>
             </div>
@@ -526,7 +593,24 @@ function renderBattery() {
 }
 
 async function handleAppAction(action, pkg) {
-  if (action === "uninstall") {
+  if (action === "trust") {
+    const app = state.apps.find((a) => a.pkg === pkg);
+    if (!app) return;
+    if (state.trustedPkgs.has(pkg)) {
+      state.trustedPkgs.delete(pkg);
+      app.isTrusted = false;
+      log(`Removido da lista de confiáveis: ${pkg} (faça nova varredura para recalcular o risco).`);
+    } else {
+      state.trustedPkgs.add(pkg);
+      app.isTrusted = true;
+      app.risk = "safe";
+      app.reasons = ["Marcado como confiável por você (Whitelist)"];
+      log(`Adicionado à lista de confiáveis: ${pkg}`);
+    }
+    saveTrustedPkgs(state.trustedPkgs);
+    updateMetrics();
+    renderApps();
+  } else if (action === "uninstall") {
     if (!confirm(`Desinstalar ${pkg}?`)) return;
     if (state.isDemo) {
       log(`[DEMO] pm uninstall ${pkg} -> Success`);
@@ -587,22 +671,24 @@ $("btnDemo").addEventListener("click", () => {
   state.selectedPkgs.clear();
   $("statusBadge").textContent = "MODO DEMO";
   $("statusBadge").className = "badge badge-online";
-  $("deviceInfo").textContent = "Samsung Galaxy A54 (Simulado) • Android 14";
+  $("deviceInfo").textContent = "Samsung Galaxy A14 5G (Simulado) • Android 15";
 
   $("qsDns").textContent = "automatic";
   $("qsProxy").textContent = "Nenhum";
   $("qsBattery").textContent = "78%";
-  $("qsTemp").textContent = "38.4 °C";
+  $("qsTemp").textContent = "36.2 °C";
   $("qsAdmins").textContent = "1 (com.speedy.cleaner.boost)";
 
   state.apps = [
     {
       pkg: "com.flash.ad.light.tool",
       risk: "high",
-      score: 7,
+      score: 8,
       hasLauncher: false,
       isProtected: false,
-      reasons: ["Sem ícone no menu (LAUNCHER oculto)", "Sobreposição de tela (SYSTEM_ALERT_WINDOW)", "Executa na inicialização (BOOT)"],
+      isTrusted: false,
+      isSystemLike: false,
+      reasons: ["Sem ícone no menu (LAUNCHER oculto)", "Instalado fora da Play Store (origem: null)", "Sobreposição de tela ATIVA (SYSTEM_ALERT_WINDOW)"],
     },
     {
       pkg: "com.speedy.cleaner.boost",
@@ -610,24 +696,9 @@ $("btnDemo").addEventListener("click", () => {
       score: 7,
       hasLauncher: true,
       isProtected: false,
-      reasons: ["Administrador do Dispositivo (BIND_DEVICE_ADMIN)", "Sobreposição de tela (SYSTEM_ALERT_WINDOW)"],
-    },
-    {
-      pkg: "com.live.wall.free.ad",
-      risk: "mid",
-      score: 3,
-      hasLauncher: true,
-      isProtected: false,
-      reasons: ["Permissão de leitura/envio de SMS", "Executa na inicialização (BOOT)"],
-    },
-    {
-      pkg: "com.google.android.apps.authenticator2",
-      risk: "safe",
-      score: 0,
-      hasLauncher: true,
-      isProtected: true,
-      tfaName: "Google Authenticator",
-      reasons: ["App 2FA protegido contra remoção (Google Authenticator)"],
+      isTrusted: false,
+      isSystemLike: false,
+      reasons: ["Administrador do Dispositivo ATIVO", "Sobreposição de tela ATIVA (SYSTEM_ALERT_WINDOW)"],
     },
     {
       pkg: "com.kms.free",
@@ -635,6 +706,8 @@ $("btnDemo").addEventListener("click", () => {
       score: 0,
       hasLauncher: true,
       isProtected: true,
+      isTrusted: false,
+      isSystemLike: false,
       avName: "Kaspersky",
       reasons: ["Antivírus legítimo detectado (Kaspersky)"],
     },
@@ -644,7 +717,9 @@ $("btnDemo").addEventListener("click", () => {
       score: 0,
       hasLauncher: true,
       isProtected: false,
-      reasons: ["Nenhuma permissão crítica detectada"],
+      isTrusted: false,
+      isSystemLike: false,
+      reasons: ["Origem: Google Play Store"],
     },
   ];
 
