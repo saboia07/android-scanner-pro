@@ -1,15 +1,26 @@
-// Correção de compatibilidade WebUSB (Chromium / Brave) para transferOut
+// Correção definitiva de compatibilidade WebUSB (Chromium / Brave) para transferOut
 if (typeof USBDevice !== "undefined" && USBDevice.prototype.transferOut) {
   const _origTransferOut = USBDevice.prototype.transferOut;
   USBDevice.prototype.transferOut = function (endpointNumber, data) {
-    if (ArrayBuffer.isView(data)) {
-      const copy = new Uint8Array(data.byteLength);
-      copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-      return _origTransferOut.call(this, endpointNumber, copy.buffer);
+    if (data && !(data instanceof ArrayBuffer)) {
+      let bytes;
+      if (ArrayBuffer.isView(data)) {
+        bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      } else if (data.buffer instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && data.buffer instanceof SharedArrayBuffer)) {
+        bytes = new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength || data.buffer.byteLength);
+      } else if (data.byteLength !== undefined) {
+        bytes = new Uint8Array(data);
+      }
+      if (bytes) {
+        const clean = new Uint8Array(bytes.byteLength);
+        clean.set(bytes);
+        return _origTransferOut.call(this, endpointNumber, clean.buffer);
+      }
     }
     return _origTransferOut.call(this, endpointNumber, data);
   };
 }
+
 
 // Android Scanner Pro — WebUSB + ADB (sem build, pronto para GitHub Pages)
 import { Adb, AdbDaemonTransport } from "https://esm.sh/@yume-chan/adb@2.1.0";
