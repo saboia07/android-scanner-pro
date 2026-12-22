@@ -1,31 +1,5 @@
-// Correção definitiva de compatibilidade WebUSB (Chromium / Brave) para transferOut
-if (typeof USBDevice !== "undefined" && USBDevice.prototype.transferOut) {
-  const _origTransferOut = USBDevice.prototype.transferOut;
-  USBDevice.prototype.transferOut = function (endpointNumber, data) {
-    if (data && !(data instanceof ArrayBuffer)) {
-      let bytes;
-      if (ArrayBuffer.isView(data)) {
-        bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-      } else if (data.buffer instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && data.buffer instanceof SharedArrayBuffer)) {
-        bytes = new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength || data.buffer.byteLength);
-      } else if (data.byteLength !== undefined) {
-        bytes = new Uint8Array(data);
-      }
-      if (bytes) {
-        const clean = new Uint8Array(bytes.byteLength);
-        clean.set(bytes);
-        return _origTransferOut.call(this, endpointNumber, clean.buffer);
-      }
-    }
-    return _origTransferOut.call(this, endpointNumber, data);
-  };
-}
-
-
-// Android Scanner Pro — WebUSB + ADB (sem build, pronto para GitHub Pages)
-import { Adb, AdbDaemonTransport } from "https://esm.sh/@yume-chan/adb@2.1.0";
-import { AdbDaemonWebUsbDeviceManager } from "https://esm.sh/@yume-chan/adb-daemon-webusb@2.1.0";
-import AdbWebCredentialStore from "https://esm.sh/@yume-chan/adb-credential-web@2.1.0";
+// Android Scanner Pro — Ponte Local ADB (http://127.0.0.1:8765)
+const BRIDGE_URL = "http://127.0.0.1:8765";
 
 // Allowlists de proteção (Antivírus legítimos & Apps 2FA)
 const KNOWN_ANTIVIRUS = {
@@ -51,7 +25,8 @@ const KNOWN_2FA = {
 
 // Estado global
 const state = {
-  adb: null,
+  connected: false,
+  serial: null,
   isDemo: false,
   apps: [],
   files: [],
@@ -63,7 +38,6 @@ const state = {
   searchTerm: "",
 };
 
-// Elementos DOM
 const $ = (id) => document.getElementById(id);
 
 function log(msg) {
@@ -121,66 +95,70 @@ $("searchInput").addEventListener("input", (e) => {
   renderBattery();
 });
 
-// Executar comando shell via ADB
+// Executar comando shell via adb_bridge.py
 async function shell(cmd) {
-  if (!state.adb) throw new Error("Nenhum dispositivo conectado.");
-  const output = await state.adb.subprocess.noneProtocol.spawnWaitText(cmd);
-  return output.trim();
+  if (!state.connected) throw new Error("Nenhum dispositivo conectado.");
+  const resp = await fetch(`${BRIDGE_URL}/shell`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cmd, serial: state.serial }),
+  });
+  const data = await resp.json();
+  if (!data.ok && !data.output) {
+    throw new Error(data.error || "Erro ao executar comando ADB");
+  }
+  return (data.output || "").trim();
 }
 
-// Conexão WebUSB
+// Conectar via Ponte Local ADB
 $("btnConnect").addEventListener("click", async () => {
   try {
-    const manager = AdbDaemonWebUsbDeviceManager.BROWSER;
-    if (!manager) {
-      alert("Seu navegador não suporta WebUSB. Use Google Chrome, Edge ou Brave.");
+    log("Procurando ponte local em http://127.0.0.1:8765 ...");
+    const resp = await fetch(`${BRIDGE_URL}/ping`);
+    const data = await resp.json();
+
+    if (!data.ok) {
+      throw new Error(data.error || "adb.exe não encontrado na ponte local.");
+    }
+
+    if (!data.devices || data.devices.length === 0) {
+      log("Nenhum celular detectado pelo ADB. Verifique o cabo e a Depuração USB.");
+      alert("Nenhum celular detectado pelo ADB.\n\n1. Plugue o cabo USB\n2. Ative a Depuração USB\n3. Aceite a permissão na tela do aparelho.");
       return;
     }
 
-    log("Aguardando seleção do dispositivo USB...");
-    const device = await manager.requestDevice();
-    if (!device) {
-      log("Seleção cancelada.");
+    const dev = data.devices[0];
+    if (dev.state === "unauthorized") {
+      log(`Dispositivo ${dev.serial} não autorizado! Aceite o aviso na tela do celular.`);
+      alert("Celular encontrado, mas NÃO AUTORIZADO.\n\nDesbloqueie a tela do celular, marque 'Sempre permitir' e clique em OK. Depois clique em Conectar Android novamente.");
       return;
     }
 
-    log(`Conectando a ${device.name || device.serial}...`);
-    const connection = await device.connect();
-    const credentialStore = new AdbWebCredentialStore("android-scanner-pro");
-
-    log("Aceite a autorização de Depuração USB na tela do celular se aparecer.");
-    const transport = await AdbDaemonTransport.authenticate({
-      serial: device.serial,
-      connection,
-      credentialStore,
-    });
-
-    state.adb = new Adb(transport);
+    state.connected = true;
+    state.serial = dev.serial;
     state.isDemo = false;
 
-    const model = await shell("getprop ro.product.model");
-    const androidVer = await shell("getprop ro.build.version.release");
+    const model = await shell("getprop ro.product.model").catch(() => "Android");
+    const androidVer = await shell("getprop ro.build.version.release").catch(() => "?");
 
     $("statusBadge").textContent = "CONECTADO";
     $("statusBadge").className = "badge badge-online";
-    $("deviceInfo").textContent = `${model} • Android ${androidVer} • ${device.serial}`;
+    $("deviceInfo").textContent = `${model} • Android ${androidVer} • ${dev.serial}`;
     $("btnConnect").hidden = true;
     $("btnDisconnect").hidden = false;
     $("btnScan").disabled = false;
 
-    log(`Conectado com sucesso: ${model} (Android ${androidVer}).`);
+    log(`Conectado com sucesso via ADB Bridge: ${model} (Android ${androidVer}).`);
   } catch (err) {
-    log(`ERRO ao conectar: ${err.message || err}`);
-    alert("Falha ao conectar via WebUSB: " + (err.message || err));
+    log(`ERRO: Não foi possível falar com o adb_bridge.py (${err.message || err})`);
+    alert("Não foi possível conectar à ponte local (adb_bridge.py).\n\nCertifique-se de que você abriu o adb_bridge.py no seu PC antes de clicar em Conectar Android.");
   }
 });
 
 // Desconectar
-$("btnDisconnect").addEventListener("click", async () => {
-  if (state.adb) {
-    try { await state.adb.close(); } catch {}
-  }
-  state.adb = null;
+$("btnDisconnect").addEventListener("click", () => {
+  state.connected = false;
+  state.serial = null;
   state.isDemo = false;
   $("statusBadge").textContent = "DESCONECTADO";
   $("statusBadge").className = "badge badge-offline";
@@ -188,12 +166,12 @@ $("btnDisconnect").addEventListener("click", async () => {
   $("btnConnect").hidden = false;
   $("btnDisconnect").hidden = true;
   $("btnScan").disabled = true;
-  log("Dispositivo desconectado.");
+  log("Desconectado.");
 });
 
 // Botão Escanear Tudo
 $("btnScan").addEventListener("click", async () => {
-  if (!state.adb) return;
+  if (!state.connected) return;
   $("btnScan").disabled = true;
   $("btnScan").textContent = "Escaneando...";
   try {
@@ -246,7 +224,7 @@ async function runFullScan() {
     if (m) hasLauncherSet.add(m[1]);
   });
 
-  // Analisar cada pacote (dumpsys package)
+  // Analisar cada pacote
   log(`Analisando permissões de ${pkgs.length} aplicativos...`);
   const analyzed = [];
   for (const pkg of pkgs) {
@@ -306,12 +284,11 @@ async function runFullScan() {
     analyzed.push({ pkg, risk, score, hasLauncher, isProtected, avName, tfaName, reasons });
   }
 
-  // Ordenar por risco desc
   const order = { high: 0, mid: 1, safe: 2 };
   analyzed.sort((a, b) => order[a.risk] - order[b.risk] || b.score - a.score);
   state.apps = analyzed;
 
-  // 4. Arquivos, APKs e pastas ocultas em /sdcard/
+  // 4. Arquivos, APKs e pastas ocultas
   log("Buscando APKs soltos e arquivos suspeitos em /sdcard/...");
   const apkRaw = await shell('find /sdcard/ -maxdepth 4 \\( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" \\) 2>/dev/null').catch(() => "");
   const hiddenRaw = await shell('find /sdcard/ -maxdepth 2 -name ".*" -type d 2>/dev/null').catch(() => "");
@@ -341,7 +318,7 @@ async function runFullScan() {
     detail: "Serviço em execução no momento",
   }));
 
-  // 6. Bateria / Memória (Top processos)
+  // 6. Bateria / Memória
   log("Coletando consumo de memória/recursos (dumpsys meminfo)...");
   const memRaw = await shell("dumpsys meminfo | grep 'K:' | head -n 25").catch(() => "");
   const battList = [];
@@ -362,7 +339,6 @@ async function runFullScan() {
   log(`=== Varredura concluída: ${analyzed.length} apps, ${files.length} arquivos, ${state.services.length} serviços. ===`);
 }
 
-// Métricas e renderização
 function updateMetrics() {
   const high = state.apps.filter((a) => a.risk === "high").length;
   const mid = state.apps.filter((a) => a.risk === "mid").length;
@@ -605,7 +581,7 @@ $("btnBulkRemove").addEventListener("click", async () => {
   renderApps();
 });
 
-// Modo Demo para testar a interface sem cabo USB
+// Modo Demo
 $("btnDemo").addEventListener("click", () => {
   state.isDemo = true;
   state.selectedPkgs.clear();
