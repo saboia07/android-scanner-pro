@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Android Scanner Pro — Diagnóstico & Remoção via WebUSB</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">🛡️</div>
+      <div>
+        <h1>Android Scanner Pro</h1>
+        <p class="subtitle">Diagnóstico e Remoção de Adwares via WebUSB (ADB)</p>
+      </div>
+    </div>
+
+    <div class="device-status">
+      <span id="statusBadge" class="badge badge-offline">DESCONECTADO</span>
+      <span id="deviceInfo" class="device-meta">Nenhum dispositivo conectado</span>
+    </div>
+
+    <div class="header-actions">
+      <select id="themeSelect" class="btn btn-select" title="Alterar Tema">
+        <option value="light">Tema: Claro</option>
+        <option value="dark">Tema: Escuro</option>
+        <option value="hacker">Tema: Hacker</option>
+      </select>
+      <button id="btnDemo" class="btn btn-secondary" title="Carregar dados simulados">Demo</button>
+      <button id="btnConnect" class="btn btn-primary">Conectar Android</button>
+      <button id="btnScan" class="btn btn-success" disabled>Escanear Tudo</button>
+      <button id="btnDisconnect" class="btn btn-danger-outline" hidden>Desconectar</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Painel de Métricas -->
+    <section class="metrics-grid">
+      <div class="metric-card">
+        <span class="metric-label">Total Analisado</span>
+        <strong id="metricTotal" class="metric-value">0</strong>
+        <span class="metric-sub">apps de terceiros</span>
+      </div>
+      <div class="metric-card risk-high-card">
+        <span class="metric-label">Alto Risco</span>
+        <strong id="metricHigh" class="metric-value text-danger">0</strong>
+        <span class="metric-sub">ameaças / adwares</span>
+      </div>
+      <div class="metric-card risk-mid-card">
+        <span class="metric-label">Médio Risco</span>
+        <strong id="metricMid" class="metric-value text-warning">0</strong>
+        <span class="metric-sub">permissões invasivas</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Sem Ícone / Ocultos</span>
+        <strong id="metricHidden" class="metric-value text-purple">0</strong>
+        <span class="metric-sub">sem LAUNCHER</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">Antivírus</span>
+        <strong id="metricAV" class="metric-value metric-sm">—</strong>
+        <span id="metricAVSub" class="metric-sub">aguardando varredura</span>
+      </div>
+      <div class="metric-card">
+        <span class="metric-label">App 2FA</span>
+        <strong id="metric2FA" class="metric-value metric-sm">—</strong>
+        <span id="metric2FASub" class="metric-sub">proteção contra remoção</span>
+      </div>
+    </section>
+
+    <!-- Barra de Rede / DNS / Bateria Rápida -->
+    <section class="quick-status-bar">
+      <div class="qs-item">
+        <span class="qs-label">DNS Privado:</span>
+        <span id="qsDns" class="qs-val">—</span>
+      </div>
+      <div class="qs-item">
+        <span class="qs-label">Proxy HTTP:</span>
+        <span id="qsProxy" class="qs-val">—</span>
+      </div>
+      <div class="qs-item">
+        <span class="qs-label">Bateria:</span>
+        <span id="qsBattery" class="qs-val">—</span>
+      </div>
+      <div class="qs-item">
+        <span class="qs-label">Temperatura:</span>
+        <span id="qsTemp" class="qs-val">—</span>
+      </div>
+      <div class="qs-item">
+        <span class="qs-label">Admins Ativos:</span>
+        <span id="qsAdmins" class="qs-val">—</span>
+      </div>
+    </section>
+
+    <!-- Abas Principais -->
+    <section class="tabs-bar">
+      <div class="tabs">
+        <button class="tab active" data-tab="apps">Apps & Pacotes (<span id="countApps">0</span>)</button>
+        <button class="tab" data-tab="files">Arquivos & APKs (<span id="countFiles">0</span>)</button>
+        <button class="tab" data-tab="services">Serviços Ativos (<span id="countServices">0</span>)</button>
+        <button class="tab" data-tab="battery">Bateria & Recursos (<span id="countBattery">0</span>)</button>
+      </div>
+      <div class="tabs-right">
+        <input type="search" id="searchInput" class="search-input" placeholder="Buscar pacote, nome ou caminho..." />
+        <button id="btnBulkRemove" class="btn btn-danger" disabled>Desinstalar Selecionados (<span id="selectedCount">0</span>)</button>
+      </div>
+    </section>
+
+    <!-- Conteúdo: Apps & Pacotes -->
+    <section id="panel-apps" class="panel active">
+      <div class="filter-pills">
+        <button class="pill active" data-filter="all">Todos</button>
+        <button class="pill" data-filter="high">Alto Risco</button>
+        <button class="pill" data-filter="mid">Médio Risco</button>
+        <button class="pill" data-filter="hidden">Sem Ícone / Ocultos</button>
+        <button class="pill" data-filter="protected">2FA / Antivírus</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="col-check"><input type="checkbox" id="selectAllApps" /></th>
+              <th>Pacote (Package ID)</th>
+              <th>Nível de Risco</th>
+              <th>Heurística / Permissões Críticas</th>
+              <th class="col-actions">Ações Rápidas</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyApps">
+            <tr><td colspan="5" class="empty-row">Conecte um dispositivo Android com Depuração USB e clique em <strong>Escanear Tudo</strong> (ou use <strong>Demo</strong>).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Conteúdo: Arquivos & APKs -->
+    <section id="panel-files" class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tipo</th>
+              <th>Caminho no Armazenamento</th>
+              <th>Observação</th>
+              <th class="col-actions">Ação</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyFiles">
+            <tr><td colspan="4" class="empty-row">Nenhum arquivo verificado ainda.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Conteúdo: Serviços Ativos -->
+    <section id="panel-services" class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pacote / Serviço</th>
+              <th>Status</th>
+              <th>Detalhes</th>
+              <th class="col-actions">Ação</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyServices">
+            <tr><td colspan="4" class="empty-row">Nenhum serviço coletado ainda.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Conteúdo: Bateria & Recursos -->
+    <section id="panel-battery" class="panel">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>UID / Pacote</th>
+              <th>Consumo / Métrica</th>
+              <th>Diagnóstico</th>
+              <th class="col-actions">Ação</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyBattery">
+            <tr><td colspan="4" class="empty-row">Nenhum dado de bateria/recursos coletado ainda.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Console ADB Recolhível -->
+    <section class="console-box">
+      <div class="console-header" id="consoleToggle">
+        <span>&gt;_ Console ADB (Atividade em Tempo Real)</span>
+        <div class="console-actions">
+          <button id="btnClearLog" class="btn-mini">Limpar</button>
+          <span id="consoleChevron">▼</span>
+        </div>
+      </div>
+      <pre id="consoleOutput" class="console-output">[SISTEMA] Android Scanner Pro pronto. Use Chrome, Edge ou Brave com HTTPS/localhost.</pre>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Executando 100% localmente via WebUSB API • Nenhum dado sai do seu navegador • Projeto <code>android-scanner-pro</code>
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
