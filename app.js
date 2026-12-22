@@ -33,9 +33,6 @@ const KNOWN_ANTIVIRUS = {
   "com.trustlook.antivirus": "Trustlook",
 };
 
-// Sem bloqueio/proteção em apps 2FA ou gerenciadores de senha
-const KNOWN_2FA = {};
-
 // Prefixos de sistema / oficiais (reduz falsos positivos)
 const SYSTEM_PREFIXES = [
   "com.google.",
@@ -71,6 +68,7 @@ const state = {
   admins: [],
   trustedPkgs: loadTrustedPkgs(),
   selectedPkgs: new Set(),
+  selectedFiles: new Set(),
   currentFilter: "all",
   searchTerm: "",
 };
@@ -222,8 +220,9 @@ $("btnScan").addEventListener("click", async () => {
 });
 
 async function runFullScan() {
-  log("=== Iniciando Varredura Completa (Heurística Refinada) ===");
+  log("=== Iniciando Varredura Completa ===");
   state.selectedPkgs.clear();
+  state.selectedFiles.clear();
 
   // 1. DNS, Proxy e Bateria geral
   const dnsMode = await shell("settings get global private_dns_mode").catch(() => "—");
@@ -280,15 +279,13 @@ async function runFullScan() {
   const analyzed = [];
   for (const { pkg, installer } of pkgEntries) {
     const avName = KNOWN_ANTIVIRUS[pkg] || null;
-    const tfaName = KNOWN_2FA[pkg] || null;
-    const isProtected = Boolean(avName || tfaName);
+    const isProtected = Boolean(avName);
     const isTrusted = state.trustedPkgs.has(pkg);
     const isSystemLike = SYSTEM_PREFIXES.some((prefix) => pkg.startsWith(prefix));
     const isPlayStore = installer === "com.android.vending";
     const isSideload = !isPlayStore && installer !== "com.sec.android.app.samsungapps";
     const hasLauncher = hasLauncherSet.has(pkg);
 
-    // Checa permissão ativa via appops e granted=true no dumpsys
     const appopsOverlay = await shell(`appops get ${pkg} SYSTEM_ALERT_WINDOW`).catch(() => "");
     const hasActiveOverlay = appopsOverlay.includes("allow");
     const hasActiveAccess = activeAccessSet.has(pkg);
@@ -301,8 +298,7 @@ async function runFullScan() {
     let score = 0;
 
     if (isProtected) {
-      if (avName) reasons.push(`Antivírus legítimo detectado (${avName})`);
-      if (tfaName) reasons.push(`App 2FA protegido (${tfaName})`);
+      reasons.push(`Antivírus legítimo detectado (${avName})`);
     } else if (isTrusted) {
       reasons.push("Marcado como confiável por você (Whitelist)");
     } else if (isSystemLike) {
@@ -343,25 +339,35 @@ async function runFullScan() {
     }
     if (reasons.length === 0) reasons.push("Nenhuma permissão crítica ativa");
 
-    analyzed.push({ pkg, risk, score, hasLauncher, isProtected, isTrusted, isSystemLike, avName, tfaName, installer, reasons });
+    analyzed.push({ pkg, risk, score, hasLauncher, isProtected, isTrusted, isSystemLike, avName, installer, reasons });
   }
 
   const order = { high: 0, mid: 1, safe: 2 };
   analyzed.sort((a, b) => order[a.risk] - order[b.risk] || b.score - a.score);
   state.apps = analyzed;
 
-  // 4. Arquivos, APKs e pastas ocultas
-  log("Buscando APKs soltos e arquivos suspeitos em /sdcard/...");
+  // 4. Arquivos, APKs e pastas ocultas (ignora . e .. e nomes inválidos)
+  log("Buscando APKs soltos e pastas ocultas em /sdcard/...");
   const apkRaw = await shell('find /sdcard/ -maxdepth 4 \\( -iname "*.apk" -o -iname "*.xapk" -o -iname "*.apks" \\) 2>/dev/null').catch(() => "");
-  const hiddenRaw = await shell('find /sdcard/ -maxdepth 2 -name ".*" -type d 2>/dev/null').catch(() => "");
+  const hiddenRaw = await shell('find /sdcard/ -maxdepth 2 -name ".*" ! -name "." ! -name ".." -type d 2>/dev/null').catch(() => "");
 
   const files = [];
   apkRaw.split("\n").filter(Boolean).forEach((p) => {
-    files.push({ type: "APK", path: p.trim(), note: "Instalador solto no armazenamento" });
+    const clean = p.trim();
+    if (clean.startsWith("/sdcard/")) {
+      files.push({ type: "APK", path: clean, note: "Instalador solto no armazenamento" });
+    }
   });
   hiddenRaw.split("\n").filter(Boolean).forEach((p) => {
-    if (!p.includes(".thumbnails") && !p.includes("Android")) {
-      files.push({ type: "OCULTO", path: p.trim(), note: "Pasta oculta iniciada com ponto" });
+    const clean = p.trim();
+    if (
+      clean.startsWith("/sdcard/") &&
+      !clean.endsWith("/.") &&
+      !clean.endsWith("/..") &&
+      !clean.includes(".thumbnails") &&
+      !clean.includes("Android")
+    ) {
+      files.push({ type: "OCULTO", path: clean, note: "Pasta oculta iniciada com ponto" });
     }
   });
   state.files = files;
@@ -406,9 +412,7 @@ function updateMetrics() {
   const high = state.apps.filter((a) => a.risk === "high").length;
   const mid = state.apps.filter((a) => a.risk === "mid").length;
   const hidden = state.apps.filter((a) => !a.hasLauncher && !a.isProtected && !a.isSystemLike && !a.isTrusted).length;
-
   const foundAV = state.apps.filter((a) => a.avName).map((a) => a.avName);
-  const found2FA = state.apps.filter((a) => a.tfaName).map((a) => a.tfaName);
 
   $("metricTotal").textContent = state.apps.length;
   $("metricHigh").textContent = high;
@@ -418,9 +422,6 @@ function updateMetrics() {
   $("metricAV").textContent = foundAV.length ? foundAV.join(", ") : "Não encontrado";
   $("metricAVSub").textContent = foundAV.length ? "proteção ativa" : "nenhum AV conhecido";
 
-  $("metric2FA").textContent = found2FA.length ? found2FA.join(", ") : "Desativado";
-  $("metric2FASub").textContent = "sem bloqueio em 2FA/senhas";
-
   $("countApps").textContent = state.apps.length;
   $("countFiles").textContent = state.files.length;
   $("countServices").textContent = state.services.length;
@@ -428,6 +429,13 @@ function updateMetrics() {
 
   $("selectedCount").textContent = state.selectedPkgs.size;
   $("btnBulkRemove").disabled = state.selectedPkgs.size === 0;
+
+  if ($("selectedFilesCount")) {
+    $("selectedFilesCount").textContent = state.selectedFiles.size;
+  }
+  if ($("btnBulkDeleteFiles")) {
+    $("btnBulkDeleteFiles").disabled = state.selectedFiles.size === 0;
+  }
 }
 
 function renderAll() {
@@ -506,13 +514,16 @@ function renderFiles() {
   const tbody = $("tbodyFiles");
   const filtered = state.files.filter((f) => !state.searchTerm || f.path.toLowerCase().includes(state.searchTerm));
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="empty-row">Nenhum APK ou pasta oculta encontrada.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="empty-row">Nenhum APK ou pasta oculta encontrada.</td></tr>`;
     return;
   }
   tbody.innerHTML = filtered
     .map(
       (f, idx) => `
       <tr>
+        <td class="col-check">
+          <input type="checkbox" class="file-check" data-path="${f.path}" ${state.selectedFiles.has(f.path) ? "checked" : ""} />
+        </td>
         <td><span class="badge ${f.type === "APK" ? "badge-mid" : "badge-offline"}">${f.type}</span></td>
         <td><div class="pkg-id">${f.path}</div></td>
         <td>${f.note}</td>
@@ -522,6 +533,15 @@ function renderFiles() {
       </tr>`
     )
     .join("");
+
+  tbody.querySelectorAll(".file-check").forEach((chk) => {
+    chk.addEventListener("change", (e) => {
+      const p = e.target.dataset.path;
+      if (e.target.checked) state.selectedFiles.add(p);
+      else state.selectedFiles.delete(p);
+      updateMetrics();
+    });
+  });
 
   tbody.querySelectorAll("button[data-rm]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -534,9 +554,43 @@ function renderFiles() {
         log(`Removido: ${file.path}`);
       }
       state.files = state.files.filter((x) => x.path !== file.path);
+      state.selectedFiles.delete(file.path);
       updateMetrics();
       renderFiles();
     });
+  });
+}
+
+if ($("selectAllFiles")) {
+  $("selectAllFiles").addEventListener("change", (e) => {
+    if (e.target.checked) {
+      state.files.forEach((f) => state.selectedFiles.add(f.path));
+    } else {
+      state.selectedFiles.clear();
+    }
+    updateMetrics();
+    renderFiles();
+  });
+}
+
+if ($("btnBulkDeleteFiles")) {
+  $("btnBulkDeleteFiles").addEventListener("click", async () => {
+    const list = [...state.selectedFiles];
+    if (!list.length) return;
+    if (!confirm(`Apagar permanentemente ${list.length} arquivo(s)/pasta(s) selecionado(s)?`)) return;
+    for (const path of list) {
+      if (state.isDemo) {
+        log(`[DEMO] rm -rf "${path}"`);
+      } else {
+        await shell(`rm -rf "${path}"`);
+        log(`Removido: ${path}`);
+      }
+      state.files = state.files.filter((x) => x.path !== path);
+      state.selectedFiles.delete(path);
+    }
+    if ($("selectAllFiles")) $("selectAllFiles").checked = false;
+    updateMetrics();
+    renderFiles();
   });
 }
 
@@ -669,6 +723,7 @@ $("btnBulkRemove").addEventListener("click", async () => {
 $("btnDemo").addEventListener("click", () => {
   state.isDemo = true;
   state.selectedPkgs.clear();
+  state.selectedFiles.clear();
   $("statusBadge").textContent = "MODO DEMO";
   $("statusBadge").className = "badge badge-online";
   $("deviceInfo").textContent = "Samsung Galaxy A14 5G (Simulado) • Android 15";
