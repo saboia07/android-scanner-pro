@@ -130,7 +130,7 @@ $("searchInput").addEventListener("input", (e) => {
   renderBattery();
 });
 
-// Executar comando shell via adb_bridge.py
+// Executar comando shell via ponte local (adb_bridge.py / main.py)
 async function shell(cmd) {
   if (!state.connected) throw new Error("Nenhum dispositivo conectado.");
   const resp = await fetch(`${BRIDGE_URL}/shell`, {
@@ -185,8 +185,8 @@ $("btnConnect").addEventListener("click", async () => {
 
     log(`Conectado com sucesso via ADB Bridge: ${model} (Android ${androidVer}).`);
   } catch (err) {
-    log(`ERRO: Não foi possível falar com o adb_bridge.py (${err.message || err})`);
-    alert("Não foi possível conectar à ponte local (adb_bridge.py).\n\nCertifique-se de que você abriu o adb_bridge.py no seu PC antes de clicar em Conectar Android.");
+    log(`ERRO: Não foi possível falar com a ponte ADB (${err.message || err})`);
+    alert("Não foi possível conectar à ponte local.\n\nCertifique-se de que o adb_bridge.py ou o programa AndroidScannerPro está aberto.");
   }
 });
 
@@ -387,16 +387,18 @@ async function runFullScan() {
     detail: "Serviço em execução no momento",
   }));
 
-  // 6. Bateria / Memória
+  // 6. Bateria / Memória (convertido de KB para MB)
   log("Coletando consumo de memória/recursos (dumpsys meminfo)...");
   const memRaw = await shell("dumpsys meminfo | grep 'K:' | head -n 25").catch(() => "");
   const battList = [];
   memRaw.split("\n").forEach((line) => {
-    const m = line.trim().match(/^([\d,]+K):\s+([a-zA-Z0-9._]+)/);
+    const m = line.trim().match(/^([\d,]+)K:\s+([a-zA-Z0-9._]+)/);
     if (m && !m[2].startsWith("system")) {
+      const kb = parseInt(m[1].replace(/,/g, ""), 10);
+      const mb = (kb / 1024).toFixed(1);
       battList.push({
         pkg: m[2],
-        metric: `${m[1]} RAM`,
+        metric: `${mb} MB RAM`,
         diag: "Processo residente em memória",
       });
     }
@@ -789,8 +791,8 @@ $("btnDemo").addEventListener("click", () => {
   ];
 
   state.battery = [
-    { pkg: "com.flash.ad.light.tool", metric: "412,500K RAM", diag: "Processo residente em memória" },
-    { pkg: "com.speedy.cleaner.boost", metric: "298,120K RAM", diag: "Processo residente em memória" },
+    { pkg: "com.flash.ad.light.tool", metric: "402.8 MB RAM", diag: "Processo residente em memória" },
+    { pkg: "com.speedy.cleaner.boost", metric: "291.1 MB RAM", diag: "Processo residente em memória" },
   ];
 
   updateMetrics();
